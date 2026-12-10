@@ -69,3 +69,5 @@ Use the Coordinator computer's LAN IP, not `127.0.0.1`, when connecting from ano
 - `worker`: Worker lifecycle and entry point.
 
 The real SearchEngine must be supplied by the search/parallel engine members. The placeholder currently returns NOT FOUND and does not perform password cracking.
+
+
