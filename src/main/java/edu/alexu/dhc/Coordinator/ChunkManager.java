@@ -2,7 +2,7 @@
  * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
  * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Class.java to edit this template
  */
-package edu.alexu.dhc.config;
+package edu.alexu.dhc.Coordinator;
 
 /**
  *
@@ -108,7 +108,7 @@ public class ChunkManager {
     public int pendingCount() { return pendingQueue.size(); }
     public int inProgressCount() { return inProgress.size(); }
 
-    /** هل خلصنا كل حاجة؟ (مفيش pending ولا inProgress) */
+    
     public boolean isExhausted() {
         return pendingQueue.isEmpty() && inProgress.isEmpty();
     }
