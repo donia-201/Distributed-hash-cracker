@@ -1,14 +1,5 @@
-/*
- * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
- */
 
-package edu.alexu.dhc.config;
-
-/**
- *
- * @author Mega Store
- */
-
+package edu.alexu.dhc.Coordinator;
 
 public class HashCracker {
     public static void main(String[] args) throws Exception {
