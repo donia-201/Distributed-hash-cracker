@@ -6,6 +6,9 @@ import java.math.BigInteger;
 import java.security.MessageDigest;
 import java.util.Locale;
 
+/**
+ * Adapts Person 1's IndexConverter and SHA256Hasher to the thread-local CandidateEngine contract.
+ */
 public class TeamCandidateEngine implements CandidateEngine {
 
     private final String charset;

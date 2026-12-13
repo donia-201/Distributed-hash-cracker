@@ -1,43 +1,63 @@
-/*
- * Click nbfs://nbhost/SystemFileSystem/Templates/Licenses/license-default.txt to change this license
- * Click nbfs://nbhost/SystemFileSystem/Templates/Classes/Class.java to edit this template
- */
 package edu.alexu.dhc.Coordinator;
 
-/**
- *
- * @author Mega Store
- */
-
+import edu.alexu.dhc.common.CancellationToken;
 
 import java.io.*;
 import java.net.*;
-import java.util.concurrent.*;
+import java.util.*;
 
 public class Coordinator {
 
     private final int initialPort;
     private final ChunkManager chunkManager;
+    private final FaultTolerance faultTolerance;
+    private final HeartbeatMonitor heartbeatMonitor;
+    private final CancellationToken cancellationToken = new CancellationToken();
     private volatile boolean running = true;
     private ServerSocket server;
+
+    // Registered workers' output streams, so broadcastAbort() can push ABORT to
+    // everyone immediately instead of waiting for each worker's next message.
+    // Plain synchronized ArrayList, no HashMap - fine at this scale.
+    private static class WorkerConnection {
+        final String workerId;
+        final PrintWriter out;
+        WorkerConnection(String workerId, PrintWriter out) {
+            this.workerId = workerId;
+            this.out = out;
+        }
+    }
+    private final List<WorkerConnection> connections = new ArrayList<>();
 
     public Coordinator(int port, long totalSize, int chunkSize, long leaseMs) {
         this.initialPort = port;
         this.chunkManager = new ChunkManager(totalSize, chunkSize, leaseMs);
+        this.faultTolerance = new FaultTolerance(chunkManager);
+        this.heartbeatMonitor = new HeartbeatMonitor(leaseMs);
     }
 
     public void start() throws IOException {
-        // 1. Thread لمراقبة الـ timeouts
+        // 1. Thread لمراقبة الـ timeouts - two independent checks, deliberately:
+        //    checkFailures() reclaims a chunk whose per-chunk lease expired;
+        //    heartbeatMonitor sweeps for workers that have gone fully silent.
         Thread timeoutThread = new Thread(() -> {
             while (running) {
                 try {
-                    chunkManager.checkTimeouts();
-                    if (chunkManager.isFound() || chunkManager.isExhausted()) {
-                        Thread.sleep(1000);
+                    faultTolerance.checkFailures();
+                    for (String workerId : heartbeatMonitor.findStaleWorkers()) {
+                        System.out.println("[Timeout] Worker presumed dead: " + workerId);
+                        faultTolerance.handleWorkFailure(workerId);
+                        heartbeatMonitor.remove(workerId);
+                        removeConnection(workerId);
+                    }
+                    if (faultTolerance.isFound() || faultTolerance.isExhausted()) {
                         running = false;
+                        if (server != null) server.close();
                     }
                     Thread.sleep(1000);
-                } catch (InterruptedException ignored) {}
+                } catch (InterruptedException ignored) {
+                } catch (IOException ignored) {
+                }
             }
         });
         timeoutThread.start();
@@ -65,7 +85,7 @@ public class Coordinator {
             }
         }
         server.close();
-        System.out.println("[Coordinator] stopped. Found=" + chunkManager.getFoundPassword());
+        System.out.println("[Coordinator] stopped. Found=" + faultTolerance.getFoundPassword());
     }
 
     private void handleWorker(Socket socket) {
@@ -81,16 +101,19 @@ public class Coordinator {
                 switch (cmd) {
                     case "REGISTER":
                         workerId = parts[1];
+                        addConnection(workerId, out);
+                        heartbeatMonitor.recordContact(workerId); // registering counts as proof of life
                         out.println("OK_REGISTERED");
                         System.out.println("[+] Registered worker: " + workerId);
                         break;
 
                     case "READY": {
-                        if (chunkManager.isFound()) {
+                        heartbeatMonitor.recordContact(workerId);
+                        if (cancellationToken.isCancelled()) {
                             out.println("ABORT");
                             break;
                         }
-                        Chunk c = chunkManager.assignChunk(workerId);
+                        Chunk c = faultTolerance.assignChunk(workerId);
                         if (c == null) {
                             out.println("WAIT");
                         } else {
@@ -101,16 +124,22 @@ public class Coordinator {
 
                     case "RESULT": {
                         // RESULT <chunkId> <FOUND|NOTFOUND> [password]
+                        heartbeatMonitor.recordContact(workerId);
                         int chunkId = Integer.parseInt(parts[1]);
-                        boolean found = parts[2].equals("FOUND");
-                        String pwd = found ? parts[3] : null;
-                        chunkManager.onResult(workerId, chunkId, found, pwd);
+                        boolean isFound = parts[2].equals("FOUND");
+                        String pwd = isFound ? parts[3] : null;
+                        faultTolerance.onResult(workerId, chunkId, isFound, pwd);
                         out.println("ACK");
+                        if (isFound && cancellationToken.tryCancel()) { // only the FIRST winner broadcasts
+                            System.out.println("\n>>> Broadcasting ABORT - password found by " + workerId);
+                            broadcastAbort();
+                        }
                         break;
                     }
 
                     case "HEARTBEAT":
-                        chunkManager.onHeartbeat(workerId);
+                        heartbeatMonitor.recordContact(workerId);
+                        faultTolerance.onHeartbeat(workerId);
                         out.println("PONG");
                         break;
 
@@ -121,7 +150,30 @@ public class Coordinator {
         } catch (IOException e) {
             System.out.println("[-] Worker disconnected: " + workerId);
         } finally {
-            if (workerId != null) chunkManager.onWorkerLost(workerId);
+            if (workerId != null) {
+                removeConnection(workerId);
+                heartbeatMonitor.remove(workerId);
+                faultTolerance.handleWorkFailure(workerId);
+            }
+        }
+    }
+
+    private synchronized void addConnection(String workerId, PrintWriter out) {
+        connections.add(new WorkerConnection(workerId, out));
+    }
+
+    private synchronized void removeConnection(String workerId) {
+        connections.removeIf(c -> c.workerId.equals(workerId));
+    }
+
+    /** Pushed to every currently-registered worker the instant a match is confirmed. */
+    private void broadcastAbort() {
+        List<WorkerConnection> snapshot;
+        synchronized (this) {
+            snapshot = new ArrayList<>(connections);
+        }
+        for (WorkerConnection c : snapshot) {
+            c.out.println("ABORT");
         }
     }
 }
