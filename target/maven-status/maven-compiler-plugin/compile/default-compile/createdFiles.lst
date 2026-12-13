@@ -1,0 +1,11 @@
+edu\alexu\dhc\network\CoordinatorClient.class
+edu\alexu\dhc\config\WorkerConfig.class
+edu\alexu\dhc\worker\WorkerNode.class
+edu\alexu\dhc\common\CancellationToken.class
+edu\alexu\dhc\protocol\Message.class
+edu\alexu\dhc\common\SearchEngine.class
+edu\alexu\dhc\worker\MockCoordinatorMain.class
+edu\alexu\dhc\common\IndexConverter.class
+edu\alexu\dhc\common\SearchResult.class
+edu\alexu\dhc\worker\WorkerMain.class
+edu\alexu\dhc\protocol\ProtocolCodec.class

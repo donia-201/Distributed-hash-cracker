@@ -8,10 +8,7 @@ package edu.alexu.dhc.Coordinator;
  *
  * @author Mega Store
  */
-import java.util.ArrayList;
-import java.util.List;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public class ChunkManager {
@@ -34,9 +31,7 @@ public class ChunkManager {
     }
 
     private final BlockingQueue<Chunk> pendingQueue = new LinkedBlockingQueue<>();
-    // Was ConcurrentHashMap<Integer, LeaseInfo> - now a plain synchronized ArrayList.
-    // Fine at this scale (a handful of chunks in flight at once).
-    private final List<LeaseInfo> inProgress = new ArrayList<>();
+    private final ConcurrentHashMap<Integer, LeaseInfo> inProgress = new ConcurrentHashMap<>();
     private final AtomicBoolean found = new AtomicBoolean(false);
     private volatile String foundPassword = null;
 
@@ -58,15 +53,13 @@ public class ChunkManager {
         if (found.get()) return null;
         Chunk c = pendingQueue.poll();
         if (c == null) return null;
-        synchronized (inProgress) {
-            inProgress.add(new LeaseInfo(c, workerId, leaseMs));
-        }
+        inProgress.put(c.id, new LeaseInfo(c, workerId, leaseMs));
         return c;
     }
 
     /** Worker رجّع نتيجة */
-    public void onResult(String workerId, int chunkId, boolean isFound, String password) {
-        LeaseInfo info = removeByChunkId(chunkId);
+    public synchronized void onResult(String workerId, int chunkId, boolean isFound, String password) {
+        LeaseInfo info = inProgress.remove(chunkId);
         if (info == null) return; // already timed out & reassigned
 
         if (isFound && found.compareAndSet(false, true)) {
@@ -77,66 +70,46 @@ public class ChunkManager {
 
     /** Heartbeat بيجدد الـ lease */
     public void onHeartbeat(String workerId) {
-        synchronized (inProgress) {
-            for (LeaseInfo info : inProgress) {
-                if (info.workerId.equals(workerId)) {
-                    info.renew(leaseMs);
-                }
+        long now = System.currentTimeMillis();
+        for (LeaseInfo info : inProgress.values()) {
+            if (info.workerId.equals(workerId)) {
+                info.renew(leaseMs);
             }
         }
     }
 
     /** Worker وقع: رجّعي كل شغله للطابور */
-    public void onWorkerLost(String workerId) {
-        List<LeaseInfo> lost = new ArrayList<>();
-        synchronized (inProgress) {
-            for (LeaseInfo info : inProgress) {
-                if (info.workerId.equals(workerId)) lost.add(info);
+    public synchronized void onWorkerLost(String workerId) {
+        for (LeaseInfo info : inProgress.values()) {
+            if (info.workerId.equals(workerId)) {
+                if (inProgress.remove(info.chunk.id) != null) {
+                    pendingQueue.add(info.chunk);
+                    System.out.println("[Requeue] " + info.chunk + " from lost worker " + workerId);
+                }
             }
-            inProgress.removeAll(lost);
-        }
-        for (LeaseInfo info : lost) {
-            pendingQueue.add(info.chunk);
-            System.out.println("[Requeue] " + info.chunk + " from lost worker " + workerId);
         }
     }
 
     /** شوفي الـ leases اللي انتهت ورجّعيها للطابور */
-    public void checkTimeouts() {
+    public synchronized void checkTimeouts() {
         long now = System.currentTimeMillis();
-        List<LeaseInfo> expired = new ArrayList<>();
-        synchronized (inProgress) {
-            for (LeaseInfo info : inProgress) {
-                if (now > info.expiryTime) expired.add(info);
-            }
-            inProgress.removeAll(expired);
-        }
-        for (LeaseInfo info : expired) {
-            pendingQueue.add(info.chunk);
-            System.out.println("[Timeout] " + info.chunk + " from " + info.workerId + " -> requeued");
-        }
-    }
-
-    private LeaseInfo removeByChunkId(int chunkId) {
-        synchronized (inProgress) {
-            for (int i = 0; i < inProgress.size(); i++) {
-                if (inProgress.get(i).chunk.id == chunkId) {
-                    return inProgress.remove(i);
+        for (LeaseInfo info : inProgress.values()) {
+            if (now > info.expiryTime) {
+                if (inProgress.remove(info.chunk.id) != null) {
+                    pendingQueue.add(info.chunk);
+                    System.out.println("[Timeout] " + info.chunk + " from " + info.workerId + " -> requeued");
                 }
             }
         }
-        return null;
     }
 
     public boolean isFound() { return found.get(); }
     public String getFoundPassword() { return foundPassword; }
     public int pendingCount() { return pendingQueue.size(); }
-    public int inProgressCount() { synchronized (inProgress) { return inProgress.size(); } }
+    public int inProgressCount() { return inProgress.size(); }
 
-    /** هل خلصنا كل حاجة؟ (مفيش pending ولا inProgress) */
+    
     public boolean isExhausted() {
-        synchronized (inProgress) {
-            return pendingQueue.isEmpty() && inProgress.isEmpty();
-        }
+        return pendingQueue.isEmpty() && inProgress.isEmpty();
     }
 }
